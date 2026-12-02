@@ -16,10 +16,25 @@ export function packRows(rows: readonly CorpusRow[]): { text: string; receipt: P
   };
 }
 
-export function packPartition(rows: readonly CorpusRow[], manifest: Manifest, partition: Partition): string {
+export function packPartition(
+  rows: readonly CorpusRow[],
+  manifest: Manifest,
+  partition: Partition,
+  view = "",
+): string {
   const { text, receipt } = packRows(rows);
-  const expected = manifest.exports[partition];
-  if (receipt.bytes !== expected.bytes || receipt.sha256 !== expected.sha256 || rows.length !== manifest.counts[partition]) {
+  if (view === "") {
+    const count = manifest.counts[partition];
+    const expected = manifest.exports[partition];
+    if (receipt.bytes !== expected.bytes || receipt.sha256 !== expected.sha256 || rows.length !== count) {
+      throw new Problem(503, "payload_unavailable", "发行文件与清单核对失败，暂时无法提供下载");
+    }
+    return text;
+  }
+  const expected = manifest.viewExports[view]?.[partition];
+  const count = manifest.views[view]?.[partition];
+  if (!expected || count === undefined
+    || receipt.bytes !== expected.bytes || receipt.sha256 !== expected.sha256 || rows.length !== count) {
     throw new Problem(503, "payload_unavailable", "发行文件与清单核对失败，暂时无法提供下载");
   }
   return text;

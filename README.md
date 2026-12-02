@@ -50,6 +50,16 @@ CORPUS_ACCOUNTS_FILE=../corpus-accounts.local.json CORPUS_DATABASE=../corpus.sql
 | 裁决分歧 | `POST /v1/questions/{id}/decision` | 裁决人 |
 | 撤回问句 | `POST /v1/questions/{id}/withdrawal` | 编辑 |
 | 查问句出现在历次发行中的用途 | `GET /v1/questions/{id}/issuances` | 编辑或发行人员 |
+| 登记及查询录音 | `POST /v1/recordings`，`GET /v1/recordings`，`GET /v1/recordings/{id}` | 编辑登记，编审和发行人员可读 |
+| 提交整段或局部转写 | `POST /v1/recordings/{id}/transcriptions`，`POST /v1/recordings/{id}/transcriptions/{tid}/versions` | 编辑 |
+| 查看某份转写及其版本 | `GET /v1/recordings/{id}/transcriptions/{tid}` | 编审和发行人员 |
+| 提名跨版本候选片段 | `GET /v1/recordings/{id}/candidates?from=a&fromVersion=1&to=b&toVersion=1` | 编审和发行人员 |
+| 登记已核实或待核实的对应 | `POST /v1/recordings/{id}/correspondences` | 编辑 |
+| 办理两份补正的接续 | `POST /v1/recordings/{id}/successions`，`GET /v1/recordings/{id}/successions/{sid}` | 编辑办理，编审和发行人员可读 |
+| 只核实有争议的一处 | `POST /v1/recordings/{id}/successions/{sid}/resolutions` | 编辑 |
+| 检查文字视角的资格 | `POST /v1/recordings/{id}/transcriptions/{tid}/versions/{n}/perspective` | 编辑 |
+| 登记使用方并发行到使用方 | `POST /v1/consumers`，`POST /v1/releases`（可带 `consumer`） | 发行人员 |
+| 按使用方核对覆盖与可领视角 | `GET /v1/releases/{id}/coverage`，`GET /v1/releases/{id}/rows?partition=train&view=turns` | 发行人员和读者 |
 
 标注规范创建后固定。规范提交 `id`、`name` 和 `intents`。每个意图提供 `id`、`name`、`description`、`required`、`permitted`，后两项分别列出必标和允许的证据类型。可用证据类型为 `subject`（被询问对象）、`requested`（询问目标）、`qualifier`（限定条件）。每份规范包含 2 至 32 个意图，各有至少一种必标证据类型。编号以小写字母开头，由小写字母、数字、短横线或下划线组成，最多 48 字符。
 
@@ -75,13 +85,27 @@ CORPUS_ACCOUNTS_FILE=../corpus-accounts.local.json CORPUS_DATABASE=../corpus.sql
 
 修订提交 `version`、`taxonomy`、`text`、`note` 和 `policy`。选择 `fresh` 会开启新一轮审阅。原文归一化结果和规范都相同，且决定中的每段证据能完整投影时，`carry` 可以承接上一修订的决定。对读报告中的 `intactAt` 表示原文片段仍可定位，供编辑核查语义。变体检查请求带 `taxonomy`、`text` 和可选 `limit`，返回各候选的匹配信号及共同前后缀的原文位置。
 
+## 转写与来源
+
+录音由采集馆存放，服务只处理转写与来源证明。录音登记 `id`、`project`、`institution`、`reference`、`durationMs` 和 `note`。每份转写有 `source`、`note`、`confirmed` 和片段列表。片段字段 `id`、`text`、可选 `speaker`、`startMs`、`endMs`、`words`；词写成 `text` 加可选的 `startMs`、`endMs`。时间以录音起始的毫秒计，区间起点包含、终点不包含。已知词区间须按起点排列且互不重叠，并拼成所属片段原文。缺说话人或词时间时该字段留空，对应关系保留多种可能，交由编辑核实到具体片段。
+
+首次提交须覆盖整段录音；局部补正作为该转写的后续版本提交，带 `version`、`basis`（依据的另一转写与版本）和 `scope`。`scope` 为 `{"kind":"full"}` 或 `{"kind":"partial","startMs":…,"endMs":…}`，局部片段不得越出声明范围。每个版本记录提交人、来源、确认人及确认时间。
+
+重叠区允许一个词变成两个，或由几段组成一个说法，也可以有两位重叠发言。`candidates` 只按时间相近与同字提名候选，`basis` 为 `same_id`、`interval` 或 `text`，均不构成承接依据。`correspondences` 记录两份版本之间的 `same`、`split`、`merge` 或 `corrected` 对应，`verified` 为真时才被接续与投影采用。
+
+`successions` 以一份基础转写和两个或更多补正分支办理接续，可给出基础片段到各分支片段的 `mapping`。报告中的 `simultaneous` 列出各分支同时成立的证据，`incompatible` 列出对同一句话互不相容的文本或说话人判断。只核实有争议的一处用 `resolutions` 提交 `segment`、`branch`、`segments` 和 `note`；已确认的其他片段继续可用，`usable` 会随之更新。
+
+问句的修订可带 `source`（`recording`、`transcription`、`version`、`segments`、`perspective`）。`perspective` 为 `turns`（按游客话轮）或 `verified`（馆员核对出的完整问题）。按完整问题引用多个片段时须为同一说话人，否则以 `source_not_one_question` 拒绝。`carry` 承接限定证据时，服务核对新来源仍能证明限定与求证属于同一问意；说话人更正会以 `speaker_corrected` 推翻限定关系，即使各词仍能对齐。
+
 ## 发行
 
-预检用 `POST /v1/release-plans`，提交 `taxonomy`、`holdoutPercent`（10–50）、`minPerIntent`（每侧每类最少 1–20）及 `seed`。检查范围是该规范下的当前有效问句，最多 500 条。未完成审校、同一规整问句的标签冲突或意图覆盖不足都会拦截发行。
+预检用 `POST /v1/release-plans`，提交 `taxonomy`、`holdoutPercent`（10–50）、`minPerIntent`（每侧每类最少 1–20）及 `seed`，可带 `consumer` 按使用方核对。检查范围是该规范下的当前有效问句，最多 500 条。未完成审校、同一规整问句的标签冲突或意图覆盖不足都会拦截发行。
 
 显式问法家族、规整文本相同和保守的近重规则共同决定分组。近重依据字符对重叠、带阈值的编辑距离、数字与常见否定线索，清单保留能解释连通关系的边。被审校排除的中间问句仍可作为同组证据。标签相同的规整重样取编号最小的已纳入问句为代表。留出比例为目标值，分组和覆盖优先。当前分配有确定性的搜索预算，覆盖不足时可调整种子、目标比例或补充独立问句。
 
-预检就绪后，发行人员向 `POST /v1/releases` 提交 `id`、`policy` 和预检的 `fingerprint`。写入前重新核对同一批输入，避免预检与正式发行之间混用修订。发行人员和读者可用 `GET /v1/releases` 及 `GET /v1/releases/{id}` 阅读清单，使用 `GET /v1/releases/{id}/rows?partition=train` 或 `partition=holdout` 下载 UTF-8 JSONL。清单中记录两侧的行数、字节数和 SHA-256。
+预检就绪后，发行人员向 `POST /v1/releases` 提交 `id`、`policy`、预检的 `fingerprint` 和可选 `consumer`。写入前重新核对同一批输入，避免预检与正式发行之间混用修订。发行人员和读者可用 `GET /v1/releases` 及 `GET /v1/releases/{id}` 阅读清单，使用 `GET /v1/releases/{id}/rows?partition=train` 或 `partition=holdout` 下载 UTF-8 JSONL，加 `view=turns` 或 `view=verified` 领取对应文字视角。清单中记录两侧的行数、字节数和 SHA-256，`viewExports` 单列各文字视角的摘要。`GET /v1/releases/{id}/coverage` 汇总使用方、覆盖、分组和来源。
+
+按使用方预检时，`manifest.independence` 列出该使用方已有的 `priorReleases`、仍可计入独立的问句 `independent` 及与旧训练相连的 `dependent`。判断连通时不只看已核实的对应：现在可疑的对应、另一转写分支或某个词改正、换了问句编号，都足以让新问句连到旧训练，从而不计已证独立；确实不相关的材料仍可继续办理。发行后的清单和导出文件固定当时内容，之后的转写更正不改变已发生的领取事实。
 
 撤回提交当前 `version` 和 `reason`。新预检会忽略撤回条目，已有发行的历史清单仍可查。发行中的导出问句被撤回后，两侧文件均停止提供下载，已经领取的副本需由各使用方依馆务流程处理。编辑可从问句的发行记录查到它是被导出、由其他问句代表，还是仅参与过分组。
 

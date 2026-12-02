@@ -161,7 +161,7 @@ test("独立语句覆盖不足、矛盾标签及待审条目各自拦截发行",
 function candidate(id: string, text: string, intent: string, family = id): Candidate {
   return {
     question: { id, family, channel: "desk", batch: "demo", author: "editor", latest: 1, version: 3, withdrawn: false },
-    revision: { itemId: id, number: 1, taxonomy: "science", actor: "editor", text, note: "本地合成", parent: null, carry: false },
+    revision: { itemId: id, number: 1, taxonomy: "science", actor: "editor", text, note: "本地合成", parent: null, carry: false, source: null },
     decision: { method: "agreement", annotation: annotation(intent, text, text), reviewers: ["first", "second"],
       adjudicator: null, note: null, inheritedFrom: null },
   };

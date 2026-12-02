@@ -81,6 +81,15 @@ export function revisionChange(old: Revision, current: Revision, priorDecision?:
   const left = prepareText(old.text);
   const right = prepareText(current.text);
   const change = changeBetween(left, right);
+  const previousEvidence = observations(priorDecision, right, change).map((entry) => {
+    // A local piece of a decision stays at its original place only when the
+    // quote still lands on the same text; otherwise it must go back to
+    // independent review.
+    return {
+      ...entry,
+      disposition: entry.intactAt ? "still_in_place" : "needs_review",
+    };
+  });
   return {
     itemId: current.itemId,
     from: old.number,
@@ -88,6 +97,7 @@ export function revisionChange(old: Revision, current: Revision, priorDecision?:
     taxonomyChanged: old.taxonomy !== current.taxonomy,
     sameNormalizedText: left.tokens.join("") === right.tokens.join(""),
     change,
-    previousEvidence: observations(priorDecision, right, change),
+    source: { previous: old.source, current: current.source },
+    previousEvidence,
   };
 }

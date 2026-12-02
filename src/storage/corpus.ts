@@ -7,6 +7,10 @@ import type { Candidate } from "../publication/groups.js";
 import type { MemberUse } from "../publication/lineage.js";
 import type { CorpusRow, Manifest, Plan } from "../publication/plan.js";
 import type { Partition } from "../publication/split.js";
+import type {
+  Correspondence, Recording, Succession, Transcription, TranscriptionVersion,
+} from "../recording/model.js";
+import type { PriorRow } from "../recording/independence.js";
 import { initialize } from "./schema.js";
 
 interface QuestionRow {
@@ -29,6 +33,7 @@ interface RevisionRow {
   note: string;
   parent: number | null;
   carry: number;
+  source: string | null;
 }
 
 export interface Withdrawal {
@@ -44,6 +49,7 @@ interface ReleaseSummary {
   fingerprint: string;
   actor: string;
   issuedAt: string;
+  consumer: string | null;
   withdrawnMembers: number;
 }
 
@@ -52,6 +58,93 @@ export interface Issuance extends MemberUse {
   group: string;
   partition: Partition | null;
   issuedAt: string;
+}
+
+interface RecordingRow {
+  id: string;
+  project: string;
+  institution: string;
+  reference: string;
+  duration: number;
+  note: string;
+  author: string;
+  version: number;
+  created_at: string;
+}
+
+interface TranscriptionRow {
+  recording: string;
+  id: string;
+  source: string;
+  actor: string;
+  latest: number;
+  version: number;
+  created_at: string;
+}
+
+interface VersionRow {
+  recording: string;
+  transcription: string;
+  number: number;
+  parent: number | null;
+  actor: string;
+  note: string;
+  confirmed_by: string | null;
+  confirmed_at: string | null;
+  document: string;
+}
+
+interface CorrespondenceRow {
+  recording: string;
+  id: string;
+  from_transcription: string;
+  from_version: number;
+  from_segments: string;
+  to_transcription: string;
+  to_version: number;
+  to_segments: string;
+  relation: Correspondence["relation"];
+  note: string;
+  verified: number;
+  verified_by: string | null;
+  verified_at: string | null;
+  actor: string;
+  created_at: string;
+}
+
+interface SuccessionRow {
+  recording: string;
+  id: string;
+  base: string;
+  branches: string;
+  resolutions: string;
+  document: string;
+  actor: string;
+  created_at: string;
+}
+
+function correspondenceOf(row: CorrespondenceRow): Correspondence {
+  return {
+    recording: row.recording,
+    id: row.id,
+    relation: row.relation,
+    from: {
+      transcription: row.from_transcription,
+      version: row.from_version,
+      segments: JSON.parse(row.from_segments) as string[],
+    },
+    to: {
+      transcription: row.to_transcription,
+      version: row.to_version,
+      segments: JSON.parse(row.to_segments) as string[],
+    },
+    note: row.note,
+    actor: row.actor,
+    createdAt: row.created_at,
+    verified: Boolean(row.verified),
+    verifiedBy: row.verified_by,
+    verifiedAt: row.verified_at,
+  };
 }
  
 export interface Release extends ReleaseSummary {
@@ -66,6 +159,7 @@ interface CandidateRow extends QuestionRow {
   note: string;
   parent: number | null;
   carry: number;
+  source: string | null;
   decision: string | null;
 }
 
@@ -107,26 +201,28 @@ function revisionOf(row: RevisionRow): Revision {
     note: row.note,
     parent: row.parent,
     carry: Boolean(row.carry),
+    source: row.source === null ? null : decode<Revision["source"]>(row.source),
   };
 }
 
 function candidateOf(row: CandidateRow): Candidate {
   return {
     question: questionOf(row),
-    revision: revisionOf({ ...row, item: row.id }),
+    revision: revisionOf({ ...row, item: row.id, source: row.source ?? null }),
     decision: row.decision === null ? undefined : decode<Decision>(row.decision),
   };
 }
 
 const selectCandidate = `
-  SELECT q.*, r.number, r.taxonomy, r.actor, r.text, r.note, r.parent, r.carry, d.document AS decision
+  SELECT q.*, r.number, r.taxonomy, r.actor, r.text, r.note, r.parent, r.carry, r.source,
+    d.document AS decision
   FROM questions q
   JOIN revisions r ON r.item = q.id AND r.number = q.latest
   LEFT JOIN decisions d ON d.item = r.item AND d.revision = r.number
 `;
 
 const releaseSummary = `
-  rel.id, rel.taxonomy, rel.fingerprint, rel.actor, rel.issued_at AS issuedAt,
+  rel.id, rel.taxonomy, rel.fingerprint, rel.actor, rel.issued_at AS issuedAt, rel.consumer,
   (SELECT count(*) FROM release_rows rr JOIN withdrawals w ON w.item = rr.item
    WHERE rr.release = rel.id) AS withdrawnMembers
 `;
@@ -230,9 +326,10 @@ export class Corpus {
 
   addRevision(revision: Revision): void {
     this.run(
-      "INSERT INTO revisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO revisions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       revision.itemId, revision.number, revision.taxonomy, revision.actor, revision.text,
       revision.note, revision.parent, Number(revision.carry),
+      revision.source === null ? null : JSON.stringify(revision.source),
     );
     if (revision.parent !== null) {
       this.run("UPDATE questions SET latest = ?, version = version + 1 WHERE id = ?", revision.number, revision.itemId);
@@ -307,10 +404,10 @@ export class Corpus {
     return rows.map((row) => ({ ...candidateOf(row), voteCount: row.voteCount }));
   }
 
-  addRelease(id: string, actor: string, date: string, plan: Plan): void {
+  addRelease(id: string, actor: string, date: string, plan: Plan, consumer: string | null = null): void {
     this.run(
-      "INSERT INTO releases VALUES (?, ?, ?, ?, ?, ?)",
-      id, plan.manifest.taxonomy.id, plan.fingerprint, JSON.stringify(plan.manifest), actor, date,
+      "INSERT INTO releases VALUES (?, ?, ?, ?, ?, ?, ?)",
+      id, plan.manifest.taxonomy.id, plan.fingerprint, JSON.stringify(plan.manifest), actor, date, consumer,
     );
     for (const group of plan.manifest.groups) {
       for (const use of group.uses) {
@@ -320,8 +417,8 @@ export class Corpus {
     }
     for (const row of plan.rows) {
       this.run(
-        "INSERT INTO release_rows VALUES (?, ?, ?, ?, ?)",
-        id, row.itemId, row.revision, row.partition, JSON.stringify(row),
+        "INSERT INTO release_rows VALUES (?, ?, ?, ?, ?, ?)",
+        id, row.itemId, row.revision, row.view, row.partition, JSON.stringify(row),
       );
     }
   }
@@ -333,10 +430,11 @@ export class Corpus {
     return row && { ...row, manifest: decode<Manifest>(row.manifest) };
   }
 
-  releases(after: string, limit: number, taxonomy?: string): ReleaseSummary[] {
+  releases(after: string, limit: number, taxonomy?: string, consumer?: string): ReleaseSummary[] {
     return this.all<ReleaseSummary>(
-      `SELECT ${releaseSummary} FROM releases rel WHERE rel.id > ? AND (? IS NULL OR rel.taxonomy = ?)
-      ORDER BY rel.id LIMIT ?`, after, taxonomy ?? null, taxonomy ?? null, limit,
+      `SELECT ${releaseSummary} FROM releases rel
+      WHERE rel.id > ? AND (? IS NULL OR rel.taxonomy = ?) AND (? IS NULL OR rel.consumer = ?)
+      ORDER BY rel.id LIMIT ?`, after, taxonomy ?? null, taxonomy ?? null, consumer ?? null, consumer ?? null, limit,
     );
   }
 
@@ -349,10 +447,263 @@ export class Corpus {
     `, itemId, after, limit);
   }
 
-  releaseRows(id: string, partition: Partition): CorpusRow[] {
+  releaseRows(id: string, partition: Partition, view = ""): CorpusRow[] {
+    if (view === "") {
+      return this.all<{ document: string }>(
+        "SELECT document FROM release_rows WHERE release = ? AND partition = ? ORDER BY item, view",
+        id, partition,
+      ).map((row) => decode<CorpusRow>(row.document));
+    }
     return this.all<{ document: string }>(
-      "SELECT document FROM release_rows WHERE release = ? AND partition = ? ORDER BY item",
-      id, partition,
+      "SELECT document FROM release_rows WHERE release = ? AND partition = ? AND view = ? ORDER BY item",
+      id, partition, view,
     ).map((row) => decode<CorpusRow>(row.document));
+  }
+
+  releaseConsumer(id: string): string | null {
+    return this.one<{ consumer: string | null }>("SELECT consumer FROM releases WHERE id = ?", id)?.consumer ?? null;
+  }
+
+  addConsumer(id: string, name: string): void {
+    this.run("INSERT INTO consumers VALUES (?, ?)", id, name);
+  }
+
+  consumer(id: string): { id: string; name: string } | undefined {
+    return this.one<{ id: string; name: string }>("SELECT id, name FROM consumers WHERE id = ?", id);
+  }
+
+  consumerReleases(consumer: string): string[] {
+    return this.all<{ id: string }>(
+      "SELECT id FROM releases WHERE consumer = ? ORDER BY id", consumer,
+    ).map((row) => row.id);
+  }
+
+  consumerTrainingProvenance(release: string, consumer: string): (PriorRow & { release: string })[] {
+    const rows = this.all<{ item: string; revision: number; document: string }>(
+      `SELECT rr.item, rr.revision, rr.document FROM release_rows rr
+       JOIN releases rel ON rel.id = rr.release
+       WHERE rr.release = ? AND rel.consumer = ? AND rr.partition = 'train' ORDER BY rr.item`,
+      release, consumer,
+    );
+    const seen = new Set<string>();
+    const result: PriorRow[] = [];
+    for (const row of rows) {
+      const document = decode<CorpusRow>(row.document);
+      const revision = this.revision(row.item, row.revision);
+      if (!revision?.source) {
+        continue;
+      }
+      const marker = `${revision.source.recording}|${revision.source.transcription}|${revision.source.version}|${revision.source.segments.join(",")}`;
+      if (seen.has(marker)) {
+        continue;
+      }
+      seen.add(marker);
+      result.push({
+        itemId: document.itemId,
+        release,
+        recording: revision.source.recording,
+        transcription: revision.source.transcription,
+        version: revision.source.version,
+        segments: revision.source.segments,
+      });
+    }
+    return result;
+  }
+
+  addRecording(recording: Recording): void {
+    this.run(
+      "INSERT INTO recordings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      recording.id, recording.project, recording.institution, recording.reference,
+      recording.duration, recording.note, recording.author, recording.version, recording.createdAt,
+    );
+  }
+
+  recording(id: string): Recording | undefined {
+    const row = this.one<RecordingRow>("SELECT * FROM recordings WHERE id = ?", id);
+    return row && {
+      id: row.id,
+      project: row.project,
+      institution: row.institution,
+      reference: row.reference,
+      duration: row.duration,
+      note: row.note,
+      author: row.author,
+      version: row.version,
+      createdAt: row.created_at,
+    };
+  }
+
+  recordings(project: string | undefined, after: string, limit: number): Recording[] {
+    return this.all<RecordingRow>(
+      `SELECT * FROM recordings WHERE id > ? AND (? IS NULL OR project = ?) ORDER BY id LIMIT ?`,
+      after, project ?? null, project ?? null, limit,
+    ).map((row) => ({
+      id: row.id,
+      project: row.project,
+      institution: row.institution,
+      reference: row.reference,
+      duration: row.duration,
+      note: row.note,
+      author: row.author,
+      version: row.version,
+      createdAt: row.created_at,
+    }));
+  }
+
+  addTranscription(transcription: Transcription): void {
+    this.run(
+      "INSERT INTO transcriptions VALUES (?, ?, ?, ?, ?, ?, ?)",
+      transcription.recording, transcription.id, transcription.source, transcription.actor,
+      transcription.latest, transcription.version, transcription.createdAt,
+    );
+  }
+
+  transcription(recording: string, id: string): Transcription | undefined {
+    const row = this.one<TranscriptionRow>(
+      "SELECT * FROM transcriptions WHERE recording = ? AND id = ?", recording, id,
+    );
+    return row && {
+      recording: row.recording,
+      id: row.id,
+      source: row.source,
+      actor: row.actor,
+      latest: row.latest,
+      version: row.version,
+      createdAt: row.created_at,
+    };
+  }
+
+  transcriptions(recording: string): Transcription[] {
+    return this.all<TranscriptionRow>(
+      "SELECT * FROM transcriptions WHERE recording = ? ORDER BY id", recording,
+    ).map((row) => ({
+      recording: row.recording,
+      id: row.id,
+      source: row.source,
+      actor: row.actor,
+      latest: row.latest,
+      version: row.version,
+      createdAt: row.created_at,
+    }));
+  }
+
+  touchTranscription(recording: string, id: string): void {
+    this.run(
+      "UPDATE transcriptions SET latest = latest + 1, version = version + 1 WHERE recording = ? AND id = ?",
+      recording, id,
+    );
+  }
+
+  addTranscriptionVersion(version: TranscriptionVersion): void {
+    this.run(
+      `INSERT INTO transcription_versions
+        (recording, transcription, number, parent, actor, note, confirmed_by, confirmed_at, document)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      version.recording, version.transcription, version.number, version.parent, version.actor,
+      version.note, version.confirmedBy, version.confirmedAt,
+      JSON.stringify({
+        source: version.source, scope: version.scope, basis: version.basis, segments: version.segments,
+      }),
+    );
+  }
+
+  transcriptionVersion(recording: string, transcription: string, number: number): TranscriptionVersion | undefined {
+    const row = this.one<VersionRow>(
+      "SELECT * FROM transcription_versions WHERE recording = ? AND transcription = ? AND number = ?",
+      recording, transcription, number,
+    );
+    return row && this.versionOf(row);
+  }
+
+  transcriptionVersions(recording: string, transcription: string): TranscriptionVersion[] {
+    return this.all<VersionRow>(
+      "SELECT * FROM transcription_versions WHERE recording = ? AND transcription = ? ORDER BY number",
+      recording, transcription,
+    ).map((row) => this.versionOf(row));
+  }
+
+  allTranscriptionVersions(recording: string): TranscriptionVersion[] {
+    return this.all<VersionRow>(
+      "SELECT * FROM transcription_versions WHERE recording = ? ORDER BY transcription, number", recording,
+    ).map((row) => this.versionOf(row));
+  }
+
+  private versionOf(row: VersionRow): TranscriptionVersion {
+    const document = decode<{
+      source: string;
+      scope: TranscriptionVersion["scope"];
+      basis: TranscriptionVersion["basis"];
+      segments: TranscriptionVersion["segments"];
+    }>(row.document);
+    return {
+      recording: row.recording,
+      transcription: row.transcription,
+      number: row.number,
+      parent: row.parent,
+      actor: row.actor,
+      note: row.note,
+      confirmedBy: row.confirmed_by,
+      confirmedAt: row.confirmed_at,
+      source: document.source,
+      scope: document.scope,
+      basis: document.basis,
+      segments: document.segments,
+    };
+  }
+
+  addCorrespondence(correspondence: Correspondence): void {
+    this.run(
+      `INSERT INTO correspondences
+        (recording, id, from_transcription, from_version, from_segments, to_transcription, to_version,
+         to_segments, relation, note, verified, verified_by, verified_at, actor, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      correspondence.recording, correspondence.id,
+      correspondence.from.transcription, correspondence.from.version, JSON.stringify(correspondence.from.segments),
+      correspondence.to.transcription, correspondence.to.version, JSON.stringify(correspondence.to.segments),
+      correspondence.relation, correspondence.note, Number(correspondence.verified),
+      correspondence.verifiedBy, correspondence.verifiedAt, correspondence.actor, correspondence.createdAt,
+    );
+  }
+
+  correspondence(recording: string, id: string): Correspondence | undefined {
+    const row = this.one<CorrespondenceRow>(
+      "SELECT * FROM correspondences WHERE recording = ? AND id = ?", recording, id,
+    );
+    return row && correspondenceOf(row);
+  }
+
+  correspondences(recording: string): Correspondence[] {
+    return this.all<CorrespondenceRow>(
+      "SELECT * FROM correspondences WHERE recording = ? ORDER BY id", recording,
+    ).map(correspondenceOf);
+  }
+
+  addSuccession(succession: Succession): void {
+    this.run(
+      "INSERT INTO successions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      succession.recording, succession.id, JSON.stringify(succession.base),
+      JSON.stringify(succession.branches), JSON.stringify(succession.resolutions),
+      JSON.stringify(succession), succession.actor, succession.createdAt,
+    );
+  }
+
+  succession(recording: string, id: string): Succession | undefined {
+    const row = this.one<SuccessionRow>(
+      "SELECT * FROM successions WHERE recording = ? AND id = ?", recording, id,
+    );
+    return row && decode<Succession>(row.document);
+  }
+
+  successions(recording: string): Succession[] {
+    return this.all<SuccessionRow>(
+      "SELECT * FROM successions WHERE recording = ? ORDER BY id", recording,
+    ).map((row) => decode<Succession>(row.document));
+  }
+
+  updateSuccession(succession: Succession): void {
+    this.run(
+      "UPDATE successions SET resolutions = ?, document = ? WHERE recording = ? AND id = ?",
+      JSON.stringify(succession.resolutions), JSON.stringify(succession), succession.recording, succession.id,
+    );
   }
 }

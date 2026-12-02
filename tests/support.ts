@@ -46,6 +46,8 @@ export interface Edition {
   id: string;
   fingerprint: string;
   manifest: Manifest;
+  consumer: { id: string; name: string } | null;
+  views: string[];
   downloadable: boolean;
   withdrawnMembers: number;
 }
@@ -136,7 +138,7 @@ export async function session() {
     await vote(itemId, 2, label, "second");
   }
 
-  async function preview(options = policy) {
+  async function preview(options: unknown = policy) {
     return post<Pick<Plan, "manifest" | "blocks" | "fingerprint"> & { ready: boolean }>(
       "/v1/release-plans", options, "publisher", 200,
     );
@@ -148,6 +150,24 @@ export async function session() {
     const text = await response.text();
     const rows = text.split("\n").filter(Boolean).map((line) => JSON.parse(line) as CorpusRow);
     return { rows, text, contentType: response.headers.get("content-type") };
+  }
+
+  async function viewRows(edition: string, partition: "train" | "holdout", view: string) {
+    const path = `/v1/releases/${edition}/rows?partition=${partition}&view=${encodeURIComponent(view)}`;
+    const response = await raw(path, "reader");
+    assert.equal(response.status, 200, await response.clone().text());
+    const text = await response.text();
+    return { text, rows: text.split("\n").filter(Boolean).map((line) => JSON.parse(line) as CorpusRow) };
+  }
+
+  function segment(
+    id: string,
+    text: string,
+    speaker: string | null,
+    start: number,
+    end: number,
+  ) {
+    return { id, text, speaker, startMs: start, endMs: end };
   }
 
   await open();
@@ -165,6 +185,8 @@ export async function session() {
     agree,
     preview,
     rows,
+    viewRows,
+    segment,
     async dispose() {
       await close();
       await rm(dir, { recursive: true, force: true });

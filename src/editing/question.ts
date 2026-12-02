@@ -1,5 +1,5 @@
 import { conflict } from "../errors.js";
-import { choice, fields, id, integer, labelText } from "../input.js";
+import { choice, fields, id, integer, labelText, list } from "../input.js";
 import { prepareText } from "../language/text.js";
 
 export interface Question {
@@ -13,6 +13,14 @@ export interface Question {
   withdrawn: boolean;
 }
 
+export interface RevisionSource {
+  recording: string;
+  transcription: string;
+  version: number;
+  segments: string[];
+  perspective: "turns" | "verified";
+}
+
 export interface Revision {
   itemId: string;
   number: number;
@@ -22,10 +30,26 @@ export interface Revision {
   note: string;
   parent: number | null;
   carry: boolean;
+  source: RevisionSource | null;
+}
+
+export function readSource(value: unknown): RevisionSource | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  const data = fields(value, ["recording", "transcription", "version", "segments", "perspective"]);
+  const segments = list(data.segments, "来源片段", 1, 64).map((part) => id(part, "来源片段"));
+  return {
+    recording: id(data.recording, "来源录音"),
+    transcription: id(data.transcription, "来源转写"),
+    version: integer(data.version, "来源转写版本", 1),
+    segments,
+    perspective: choice(data.perspective, "来源文字视角", ["turns", "verified"] as const),
+  };
 }
 
 export function newQuestion(value: unknown, actor: string): { question: Question; revision: Revision } {
-  const data = fields(value, ["id", "family", "channel", "batch", "taxonomy", "text", "note"]);
+  const data = fields(value, ["id", "family", "channel", "batch", "taxonomy", "text", "note"], ["source"]);
   const question: Question = {
     id: id(data.id, "问句编号"),
     family: id(data.family, "问法家族"),
@@ -45,6 +69,7 @@ export function newQuestion(value: unknown, actor: string): { question: Question
     note: labelText(data.note, "录入说明", 300),
     parent: null,
     carry: false,
+    source: readSource(data.source),
   };
   return { question, revision };
 }
@@ -66,7 +91,7 @@ export function expectLive(question: Question): void {
 }
 
 export function reviseQuestion(value: unknown, actor: string, question: Question, parent: Revision): Revision {
-  const data = fields(value, ["version", "taxonomy", "text", "note", "policy"]);
+  const data = fields(value, ["version", "taxonomy", "text", "note", "policy"], ["source"]);
   expectVersion(question, data.version);
   expectLive(question);
   const text = prepareText(data.text).raw;
@@ -87,5 +112,6 @@ export function reviseQuestion(value: unknown, actor: string, question: Question
     note: labelText(data.note, "修订说明", 300),
     parent: parent.number,
     carry,
+    source: readSource(data.source) ?? parent.source,
   };
 }

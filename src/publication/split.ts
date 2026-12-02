@@ -35,7 +35,7 @@ export interface Allocation {
 }
 
 export function readPolicy(value: unknown): SplitPolicy {
-  const data = fields(value, ["taxonomy", "holdoutPercent", "minPerIntent", "seed"]);
+  const data = fields(value, ["taxonomy", "holdoutPercent", "minPerIntent", "seed"], ["consumer"]);
   return {
     taxonomy: id(data.taxonomy, "标注规范编号"),
     holdoutPercent: integer(data.holdoutPercent, "留出比例", 10, 50),

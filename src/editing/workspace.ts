@@ -3,8 +3,10 @@ import { compare, fields, id, integer, labelText } from "../input.js";
 import { diagnose, normalizedPreview } from "../language/diagnose.js";
 import { prepareText, TEXT_RULES } from "../language/text.js";
 import { MAX_CANDIDATES } from "../publication/plan.js";
+import { validateSource } from "../recording/source.js";
 import type { Corpus } from "../storage/corpus.js";
 import { revisionChange } from "./history.js";
+import { auditCarry } from "../recording/source.js";
 import { expectLive, expectVersion, newQuestion, reviseQuestion, type Question } from "./question.js";
 import { adjudicate, carryDecision, receiveVote, stateOf, type Vote } from "./review.js";
 import { readTaxonomy, type Taxonomy } from "./taxonomy.js";
@@ -55,6 +57,7 @@ export class Workspace {
     if (this.corpus.question(question.id)) {
       conflict("item_exists", "问句编号已存在");
     }
+    validateSource(this.corpus, revision.source);
     this.corpus.addQuestion(question, revision);
     return { question, revision, state: "awaiting_review" };
   }
@@ -98,9 +101,13 @@ export class Workspace {
     const previous = this.revision(itemId, question.latest);
     const revision = reviseQuestion(value, actor.id, question, previous);
     const taxonomy = this.taxonomy(revision.taxonomy);
+    validateSource(this.corpus, revision.source);
     const decision = revision.carry
       ? carryDecision(actor.id, previous, revision, taxonomy, this.corpus.decision(itemId, previous.number))
       : undefined;
+    if (decision?.annotation.outcome === "include") {
+      auditCarry(this.corpus, previous, revision, decision.annotation.spans);
+    }
     this.corpus.addRevision(revision);
     if (decision) {
       this.corpus.addDecision(itemId, revision.number, decision);
